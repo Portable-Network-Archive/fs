@@ -883,7 +883,7 @@ impl Filesystem for PnaFS {
         // PNA xattr names are UTF-8 strings, so non-UTF-8 lookups can't
         // resolve to anything we stored.
         let Some(value) = name.to_str().and_then(|n| node.xattrs.get(n)) else {
-            reply.error(Errno::ENODATA);
+            reply.error(Errno::NO_XATTR);
             return;
         };
         if size == 0 {
@@ -935,9 +935,8 @@ impl Filesystem for PnaFS {
         }
         let Some(name_str) = name.to_str() else {
             // A non-UTF-8 name can't possibly be set, so the right answer
-            // is "not found" rather than EINVAL — `attr -r` and friends
-            // expect ENODATA when the name was never there.
-            reply.error(Errno::ENODATA);
+            // is the missing-attribute error rather than EINVAL.
+            reply.error(Errno::NO_XATTR);
             return;
         };
         let mut tree = match self.write_tree() {
