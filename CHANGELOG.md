@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 <!-- next-header -->
 ## [Unreleased] - ReleaseDate
 
+## [0.1.0] - 2026-12-21
+
 ### Added
 
 - Added `CHANGELOG.md` using a Keep a Changelog-style release history.
@@ -218,7 +220,8 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 - Avoided panics in early CLI and file-manager paths.
 
 <!-- next-url -->
-[Unreleased]: https://github.com/Portable-Network-Archive/fs/compare/0.0.10...HEAD
+[Unreleased]: https://github.com/Portable-Network-Archive/fs/compare/0.1.0...HEAD
+[0.1.0]: https://github.com/Portable-Network-Archive/fs/compare/0.0.10...0.1.0
 [0.0.10]: https://github.com/Portable-Network-Archive/fs/compare/0.0.9...0.0.10
 [0.0.9]: https://github.com/Portable-Network-Archive/fs/compare/0.0.8...0.0.9
 [0.0.8]: https://github.com/Portable-Network-Archive/fs/compare/0.0.7...0.0.8
