@@ -179,7 +179,7 @@ impl NodeKind {
     /// allow (directory, symlink, anything we don't recognise) yield
     /// `EINVAL` so callers get a single error path.
     pub(crate) fn from_mode(mode: u32) -> Result<Self, Errno> {
-        match mode & libc::S_IFMT {
+        match (mode as libc::mode_t) & libc::S_IFMT {
             // Some callers pass S_IFREG as 0; treat both as a regular file.
             0 | libc::S_IFREG => Ok(Self::Regular),
             libc::S_IFBLK => Ok(Self::Special(SpecialKind::BlockDevice)),
@@ -1131,7 +1131,7 @@ impl FileTree {
     ///
     /// `flags` follows Linux `setxattr(2)`:
     /// * `XATTR_CREATE` — fail with `EEXIST` if the name already exists.
-    /// * `XATTR_REPLACE` — fail with `ENODATA` if the name does not yet exist.
+    /// * `XATTR_REPLACE` — fail with the missing-attribute error if the name does not yet exist.
     /// * `XATTR_CREATE | XATTR_REPLACE` is `EINVAL`.
     /// * `0` — replace if present, create otherwise.
     pub(crate) fn setxattr(
@@ -1150,7 +1150,7 @@ impl FileTree {
             return Err(Errno::EEXIST);
         }
         if flags & libc::XATTR_REPLACE != 0 && !exists {
-            return Err(Errno::ENODATA);
+            return Err(Errno::NO_XATTR);
         }
         node.xattrs.insert(name.to_owned(), value.to_vec());
         node.attr.ctime = SystemTime::now();
@@ -1158,12 +1158,12 @@ impl FileTree {
         Ok(())
     }
 
-    /// Remove an extended attribute. Returns `ENODATA` if the attribute is
-    /// not set; `ENOENT` if the inode does not exist.
+    /// Remove an extended attribute. Returns the missing-attribute error if
+    /// the attribute is not set, or `ENOENT` if the inode does not exist.
     pub(crate) fn removexattr(&mut self, ino: Inode, name: &str) -> Result<(), Errno> {
         let node = self.inodes.get_mut(&ino).ok_or(Errno::ENOENT)?;
         if node.xattrs.remove(name).is_none() {
-            return Err(Errno::ENODATA);
+            return Err(Errno::NO_XATTR);
         }
         node.attr.ctime = SystemTime::now();
         self.dirty = true;
@@ -2667,7 +2667,7 @@ mod tests {
         let err = tree
             .setxattr(ino, "user.tag", b"red", libc::XATTR_REPLACE)
             .unwrap_err();
-        assert_errno(err, Errno::ENODATA);
+        assert_errno(err, Errno::NO_XATTR);
     }
 
     #[test]
@@ -2702,10 +2702,10 @@ mod tests {
     }
 
     #[test]
-    fn removexattr_missing_returns_enodata() {
+    fn removexattr_missing_returns_no_xattr() {
         let (mut tree, ino) = make_tree_with_file(b"x");
         let err = tree.removexattr(ino, "user.tag").unwrap_err();
-        assert_errno(err, Errno::ENODATA);
+        assert_errno(err, Errno::NO_XATTR);
     }
 
     #[test]
