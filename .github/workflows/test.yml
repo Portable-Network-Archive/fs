@@ -75,7 +75,7 @@ jobs:
           path: proptest-regressions/
           if-no-files-found: ignore
 
-  macos_no_mount_build:
+  macos_build:
     name: macOS build (without mounting)
     runs-on: macos-latest
     steps:
@@ -85,8 +85,8 @@ jobs:
         with:
           channel: '1.88' # msrv
           default: false
-      - name: Build without macFUSE
-        run: cargo +${{ steps.install_rust.outputs.channel }} build --locked --features macos-no-mount
+      - name: Build
+        run: cargo +${{ steps.install_rust.outputs.channel }} build --locked
 
   posix_conformance:
     # POSIX conformance via pjdfstest. Architectural failures (special-file

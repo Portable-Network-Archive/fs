@@ -993,10 +993,10 @@ impl Filesystem for PnaFS {
         reply.statfs(blocks, 0, 0, files, 0, STATFS_BSIZE, 255, STATFS_BSIZE);
     }
 
-    fn destroy(&mut self) {
+    fn destroy(&self) {
         info!("[Implemented] destroy()");
         if self.write_strategy.is_some() {
-            let tree = match self.tree.get_mut() {
+            let mut tree = match self.tree.write() {
                 Ok(tree) => tree,
                 Err(_poisoned) => {
                     // A handler panicked while holding the lock; the tree
@@ -1015,7 +1015,7 @@ impl Filesystem for PnaFS {
                     return;
                 }
             };
-            if let Err(e) = Self::save_if_dirty(tree) {
+            if let Err(e) = Self::save_if_dirty(&mut tree) {
                 eprintln!("pnafs: CRITICAL: failed to save archive on unmount: {e}");
                 log::error!("Failed to save archive on destroy: {e}");
             }
@@ -1191,7 +1191,7 @@ mod tests {
     fn destroy_saves_dirty_tree() {
         let dir = TempDir::new().unwrap();
         let path = create_plain_archive(&dir, "a.pna", &[("f", b"x")]);
-        let mut fs = PnaFS::new(path.clone(), None, Some(WriteStrategy::Lazy)).unwrap();
+        let fs = PnaFS::new(path.clone(), None, Some(WriteStrategy::Lazy)).unwrap();
         {
             let mut tree = fs.tree.write().unwrap();
             tree.create_file(
@@ -1217,7 +1217,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = create_plain_archive(&dir, "a.pna", &[("f", b"x")]);
         let before = std::fs::read(&path).unwrap();
-        let mut fs = PnaFS::new(path.clone(), None, Some(WriteStrategy::Lazy)).unwrap();
+        let fs = PnaFS::new(path.clone(), None, Some(WriteStrategy::Lazy)).unwrap();
         // Dirty the tree so a save would normally rewrite the archive,
         // then poison the lock: destroy must refuse to persist a
         // possibly half-mutated tree over the known-good archive.
