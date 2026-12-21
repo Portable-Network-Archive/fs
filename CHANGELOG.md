@@ -11,14 +11,19 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 
 - Added `CHANGELOG.md` using a Keep a Changelog-style release history.
 - Added cargo-release changelog replacement rules for future release-prep PRs.
-- Implemented `statfs` so `df` reflects archive-tree capacity and usage.
+- Implemented `statfs` so `df` reports archive-tree usage and zero available space.
 - Added sidecar file locking to reject conflicting concurrent mounts of the same archive.
 
 ### Changed
 
 - Updated release-prep automation to run cargo-release changelog replacements.
-- Implemented read/write FUSE support for PNA archives.
-- Adapted archive loading and saving to libpna 0.34.
+- Implemented read/write FUSE support for PNA archives. Mounts remain read-only unless `--write` is passed.
+- Added `--write-strategy` for saving on unmount (`lazy`, the default) or also on file close (`immediate`), with `fsync` support in both modes.
+- Required a writable archive directory and space for a replacement archive when saving.
+- Saved archives without compression or solid layout, which can increase archive size. Access timestamps, unrecognized metadata, named pipes, sockets, and device nodes are not preserved.
+- Increased mount-time memory requirements for large archives, including read-only mounts.
+- Enforced file ownership and permissions on mounts.
+- Adapted archive loading and saving to newer libpna APIs.
 - Expanded filesystem conformance and stress coverage in CI.
 - Pinned the generated release workflow actions to commit SHAs.
 
@@ -42,7 +47,7 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 
 ### Dependencies
 
-- Updated `pna` to 0.34.0, `log` to 0.4.33, `rpassword` to 7.5.4, and `clap_complete` to 4.6.6.
+- Updated `pna` to 0.40.0, `log` to 0.4.35, `rpassword` to 7.5.5, and `clap_complete` to 4.6.12 in `Cargo.lock`.
 
 ## [0.0.10] - 2026-05-14
 
