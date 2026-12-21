@@ -75,6 +75,19 @@ jobs:
           path: proptest-regressions/
           if-no-files-found: ignore
 
+  macos_no_mount_build:
+    name: macOS build (without mounting)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: install_rust
+        uses: ./.github/actions/setup-rust
+        with:
+          channel: '1.88' # msrv
+          default: false
+      - name: Build without macFUSE
+        run: cargo +${{ steps.install_rust.outputs.channel }} build --locked --features macos-no-mount
+
   posix_conformance:
     # POSIX conformance via pjdfstest. Architectural failures (special-file
     # types not representable in PNA, hardlinks, privileged-only tests) are
