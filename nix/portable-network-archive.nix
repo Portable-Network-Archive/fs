@@ -8,15 +8,15 @@
 }:
 
 let
-  version = "0.41.3";
+  version = "0.42.0";
   sources = {
     x86_64-linux = {
       target = "x86_64-unknown-linux-gnu";
-      hash = "sha256-cBUB7apZbzVeV3XflcgqkKI5jpSNKWv85zm3BNgEunE=";
+      hash = "sha256-jffrm4rhNjVdaMYFBXet8rk2OR0/gbqhcYN7WkiCID4=";
     };
     aarch64-linux = {
       target = "aarch64-unknown-linux-gnu";
-      hash = "sha256-12k+0D1Xf6dXgGBvfWpQ6G8oVwShHk7eENOvk2OChfM=";
+      hash = "sha256-tyuiddLqTcXCfZURnpkLgKBw90FKJaDR3syt5H2JeFw=";
     };
   };
   source = sources.${system} or (throw "portable-network-archive: unsupported system ${system}");
