@@ -15,6 +15,7 @@ PNA_BIN="${PNA_BIN:-pna}"
 PNAFS_BIN="${PNAFS_BIN:-pnafs}"
 
 WORKDIR="$(mktemp -d)"
+WORKDIR="$(cd "$WORKDIR" && pwd -P)"
 ARCHIVE="$WORKDIR/ro.pna"
 MOUNTPOINT="$WORKDIR/mnt"
 
@@ -47,11 +48,17 @@ mount_ro() {
     sleep 0.5
   done
   mount | grep -qF " on $MOUNTPOINT " || fail "mount did not succeed" "pnafs mount (read-only)"
+  if [[ "$OSTYPE" == darwin* ]]; then
+    mount | awk -v mp="$MOUNTPOINT" '
+      index($0, " on " mp " (macfuse, ") && /, fskit[,)]/ && /, read-only[,)]/ { print; found=1 }
+      END { exit !found }
+    ' || fail "expected a read-only macFUSE FSKit mount" "mount"
+  fi
 }
 
 unmount_wait() {
   fusermount -u "$MOUNTPOINT" 2>/dev/null || umount "$MOUNTPOINT"
-  wait "$MOUNT_PID" 2>/dev/null || true
+  wait "$MOUNT_PID"
   MOUNT_PID=""
   sleep 0.2
 }
@@ -73,9 +80,11 @@ SUM_BEFORE="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
 mount_ro
 
 echo "=== read-only mount: create file is rejected ==="
-if sh -c ': > "$1"' _ "$MOUNTPOINT/new_file.txt" 2>/dev/null; then
+if error=$(LC_ALL=C sh -c ': > "$1"' _ "$MOUNTPOINT/new_file.txt" 2>&1); then
   fail "create file was not rejected on a read-only mount" "create $MOUNTPOINT/new_file.txt"
 fi
+[[ "$error" == *"Read-only file system"* ]] ||
+  fail "expected EROFS, got: $error" "create $MOUNTPOINT/new_file.txt"
 [ ! -e "$MOUNTPOINT/new_file.txt" ] ||
   fail "create file left an entry behind" "create $MOUNTPOINT/new_file.txt"
 echo "PASS"
