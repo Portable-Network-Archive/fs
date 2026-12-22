@@ -12,13 +12,19 @@ PNA-FS requires the stable branch of the Rust programming language, which can be
 $ rustup update stable
 ```
 
-#### MacOS
+#### macOS
 
-On MacOS, PNA-FS requires [macfuse](https://osxfuse.github.io/) and [pkg-config](http://macappstore.org/pkg-config/):
+Building PNA-FS does not require macFUSE or pkg-config. To mount archives, use
+macOS 27 or later with [macFUSE](https://macfuse.github.io/) 5.5.0 or later
+and enable its FSKit file system extension in System Settings:
 
 ```bash
-$ brew install pkg-config; brew install --cask macfuse
+$ brew install --cask macfuse
 ```
+
+On macOS, the default mount also allows root. To keep other users out, mount
+inside a directory only you can enter (mode `0700`); macFUSE can serve cached
+data without checking the requesting user.
 
 #### Ubuntu
 

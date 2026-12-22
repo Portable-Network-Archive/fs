@@ -26,13 +26,10 @@ pub(crate) struct MountArgs {
 struct MountOptions {
     #[arg(
         long,
-        help = "Allow the root user to access this filesystem, in addition to the user who mounted it"
+        help = "Allow the root user to access this filesystem (already allowed on macOS)"
     )]
     allow_root: bool,
-    #[arg(
-        long,
-        help = "Allow all users to access files on this filesystem. By default access is restricted to the user who mounted it"
-    )]
+    #[arg(long, help = "Allow all users to access files on this filesystem")]
     allow_other: bool,
     #[arg(long, help = "Enable write mode (default: read-only)")]
     write: bool,
@@ -93,7 +90,7 @@ fn mount_archive(
     };
 
     let mut config = Config::default();
-    // DefaultPermissions makes the kernel enforce standard UNIX permission
+    // On Linux, DefaultPermissions makes the kernel enforce standard UNIX permission
     // checks against attr.uid/gid/mode before forwarding ops to FUSE. Without
     // it, pnafs would silently honour writes from any uid, which breaks every
     // test that expects EACCES on an unprivileged operation.

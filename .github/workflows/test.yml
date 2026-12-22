@@ -86,7 +86,7 @@ jobs:
           channel: '1.88' # msrv
           default: false
       - name: Build without macFUSE
-        run: cargo +${{ steps.install_rust.outputs.channel }} build --locked --features macos-no-mount
+        run: cargo +${{ steps.install_rust.outputs.channel }} build --locked
 
   posix_conformance:
     # POSIX conformance via pjdfstest. Architectural failures (special-file
