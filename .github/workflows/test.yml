@@ -21,11 +21,15 @@ jobs:
           - beta
           - nightly
         include:
-          - os: macos-latest
+          - os: xcode-27
             rust: '1.88'
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: install_rust
         uses: ./.github/actions/setup-rust
         with:
@@ -43,6 +47,29 @@ jobs:
         if: startsWith(matrix.os, 'freebsd')
         run: |
           sudo pkg install -y pkgconf fusefs-libs3
+      - name: Install macFUSE and coreutils
+        if: matrix.os == 'xcode-27'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          brew list --versions coreutils || brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          work=$(mktemp -d)
+          image="$work/macfuse.dmg"
+          mkdir "$work/image"
+          curl -fsSL https://github.com/macfuse/macfuse/releases/download/macfuse-5.5.0/macfuse-5.5.0.dmg -o "$image"
+          echo "92c21ef2db4199bcf5bddc8e6efb57b23ecb9715f74ab38cba2c77ab226d3830  $image" | shasum -a 256 -c -
+          hdiutil attach -readonly -nobrowse -mountpoint "$work/image" "$image"
+          trap 'hdiutil detach "$work/image"' EXIT
+          package="$work/image/Extras/macFUSE 5.5.0.pkg"
+          pkgutil --check-signature "$package" | tee "$work/signature"
+          grep -F 'Developer ID Installer: Benjamin Fleischer (3T5GSNBU6W)' "$work/signature"
+          sudo installer -pkg "$package" -target /
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \
+            /Library/Filesystems/macfuse.fs/Contents/Resources/macfuse.app
+          swift scripts/tests/enable_macos_fskit.swift
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
@@ -52,7 +79,6 @@ jobs:
       - name: Run test
         run: cargo +${{ matrix.rust }} test --locked --release
       - name: Install portable-network-archive from crates.io
-        if: runner.os != 'macOS'
         uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
         with:
           crate: portable-network-archive
@@ -61,7 +87,6 @@ jobs:
         run: |
           cargo +${{ matrix.rust }} install --locked --path .
       - name: Run test cli
-        if: runner.os != 'macOS'
         shell: bash
         run: |
           chmod +x -R scripts/tests
