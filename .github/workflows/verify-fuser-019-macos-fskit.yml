@@ -1,0 +1,83 @@
+name: Verify macFUSE FSKit with fuser 0.19
+on:
+  push:
+    branches:
+      - ci/verify-fuser-019-macos-fskit
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: FSKit round trip (0.20 control, 0.19 candidate)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Require a disposable GitHub-hosted runner
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the verified 0.20 control and test harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c729619e9a3175d24cabcc9141fffdfed64f60a8
+          path: control
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          channel: '1.88'
+          default: false
+      - name: Install official macFUSE
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          image="$work/macfuse.dmg"
+          mkdir "$work/image"
+          curl -fsSL https://github.com/macfuse/macfuse/releases/download/macfuse-5.5.0/macfuse-5.5.0.dmg -o "$image"
+          echo "92c21ef2db4199bcf5bddc8e6efb57b23ecb9715f74ab38cba2c77ab226d3830  $image" | shasum -a 256 -c -
+          hdiutil attach -readonly -nobrowse -mountpoint "$work/image" "$image"
+          trap 'hdiutil detach "$work/image"' EXIT
+          package="$work/image/Extras/macFUSE 5.5.0.pkg"
+          pkgutil --check-signature "$package" | tee "$work/signature"
+          grep -F '(3T5GSNBU6W)' "$work/signature"
+          sudo installer -pkg "$package" -target /
+          pkgutil --pkg-info io.macfuse.installer.components.core
+      - name: Enable the macFUSE file system extensions
+        timeout-minutes: 2
+        run: |
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \
+            /Library/Filesystems/macfuse.fs/Contents/Resources/macfuse.app
+          swift control/scripts/tests/enable_macos_fskit.swift
+      - name: Install PNA fixture tool
+        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
+        with:
+          crate: portable-network-archive
+          version: 0.41.0
+          cache-key: macos-mount-experiment
+      - name: Build and validate the 0.20 positive control
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          rustc +1.88 -vV
+          cd control
+          cargo +1.88 tree --locked -i fuser@0.20.0 --features logging
+          cargo +1.88 build --locked --features logging --target-dir "$RUNNER_TEMP/control-target"
+          python3 -u scripts/tests/test_macos_mount.py "$RUNNER_TEMP/control-target/debug/pnafs" fskit
+      - name: Build the 0.19 macFUSE adapter (real libfuse2)
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          pkg-config --modversion fuse
+          cargo +1.88 tree --locked -i fuser@0.19.0 -e features --features logging
+          cargo +1.88 build --locked --features logging --target-dir "$RUNNER_TEMP/candidate-target"
+          otool -L "$RUNNER_TEMP/candidate-target/debug/pnafs"
+      - name: Test the 0.19 candidate against the same FSKit oracle
+        run: python3 -u control/scripts/tests/test_macos_mount.py "$RUNNER_TEMP/candidate-target/debug/pnafs" fskit
+      - name: Show mount diagnostics
+        if: failure()
+        run: |
+          /sbin/mount
+          pluginkit -m -A -D -p com.apple.fskit.fsmodule || true
+          /usr/bin/log show --last 10m --info --style compact --predicate 'subsystem BEGINSWITH "io.macfuse" OR subsystem == "com.apple.FSKit"' | tail -n 100 || true

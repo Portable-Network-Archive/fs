@@ -104,6 +104,10 @@ fn mount_archive(
     if write_strategy.is_none() {
         config.mount_options.push(MountOption::RO);
     }
+    #[cfg(target_os = "macos")]
+    config
+        .mount_options
+        .push(MountOption::CUSTOM("backend=fskit".into()));
     config.acl = acl;
 
     mount(fs, mount_point, &config)?;
