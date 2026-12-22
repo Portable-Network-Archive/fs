@@ -19,6 +19,10 @@ pr-run-mode = "upload"
 dist = true
 # Where to host releases
 hosting = "github"
+github-release = "host"
+github-attestations = true
+github-attestations-phase = "host"
+github-attestations-filters = ["pnafs-*-unknown-linux-gnu.tar.xz", "pnafs-installer.sh"]
 # Whether to install an updater program
 install-updater = false
 # Path that installers should place binaries in
