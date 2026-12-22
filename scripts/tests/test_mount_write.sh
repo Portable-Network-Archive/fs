@@ -5,6 +5,7 @@ set -euo pipefail
 PNA_BIN="${PNA_BIN:-pna}"
 PNAFS_BIN="${PNAFS_BIN:-pnafs}"
 WORKDIR="$(mktemp -d)"
+WORKDIR="$(cd "$WORKDIR" && pwd -P)"
 ARCHIVE="$WORKDIR/test.pna"
 MOUNTPOINT="$WORKDIR/mnt"
 
@@ -32,7 +33,8 @@ mount_rw() {
 
 unmount_wait() {
   fusermount -u "$MOUNTPOINT" 2>/dev/null || umount "$MOUNTPOINT"
-  wait "$MOUNT_PID" 2>/dev/null || true
+  wait "$MOUNT_PID"
+  MOUNT_PID=""
   sleep 0.2
 }
 
@@ -185,6 +187,8 @@ dd if=/dev/urandom bs=1024 count=4 of="$WORKDIR/binary_expected.dat" 2>/dev/null
 mount_rw
 cp "$WORKDIR/binary_expected.dat" "$MOUNTPOINT/binary.dat"
 unmount_wait
+"$PNA_BIN" extract --file "$ARCHIVE" --out-dir "$WORKDIR/extracted" binary.dat
+cmp "$WORKDIR/binary_expected.dat" "$WORKDIR/extracted/binary.dat"
 mount_rw
 cmp "$MOUNTPOINT/binary.dat" "$WORKDIR/binary_expected.dat" || { echo "FAIL: binary mismatch"; exit 1; }
 unmount_wait
