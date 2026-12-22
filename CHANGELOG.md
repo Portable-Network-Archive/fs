@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 <!-- next-header -->
 ## [Unreleased] - ReleaseDate
 
+### Dependencies
+
+- Updated `fuser` to 0.20.0.
+
 ## [0.1.1] - 2026-12-22
 
 ### Added
