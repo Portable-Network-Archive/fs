@@ -20,6 +20,9 @@ jobs:
           - stable
           - beta
           - nightly
+        include:
+          - os: macos-latest
+            rust: '1.88'
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,6 +52,7 @@ jobs:
       - name: Run test
         run: cargo +${{ matrix.rust }} test --locked --release
       - name: Install portable-network-archive from crates.io
+        if: runner.os != 'macOS'
         uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
         with:
           crate: portable-network-archive
@@ -57,6 +61,7 @@ jobs:
         run: |
           cargo +${{ matrix.rust }} install --locked --path .
       - name: Run test cli
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           chmod +x -R scripts/tests
@@ -66,7 +71,7 @@ jobs:
         # at its in-tree default (64 cases). A new counter-example
         # appended to proptest-regressions/ would otherwise vanish with
         # the runner — preserve it so the seed can be replayed and
-        # committed back. Per-matrix entry name keeps the 8 parallel
+        # committed back. Per-matrix entry name keeps the parallel
         # runs from clobbering each other.
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -74,19 +79,6 @@ jobs:
           name: proptest-regressions-${{ matrix.os }}-${{ matrix.rust }}
           path: proptest-regressions/
           if-no-files-found: ignore
-
-  macos_no_mount_build:
-    name: macOS build (without mounting)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: install_rust
-        uses: ./.github/actions/setup-rust
-        with:
-          channel: '1.88' # msrv
-          default: false
-      - name: Build without macFUSE
-        run: cargo +${{ steps.install_rust.outputs.channel }} build --locked
 
   posix_conformance:
     # POSIX conformance via pjdfstest. Architectural failures (special-file
