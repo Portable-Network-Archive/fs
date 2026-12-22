@@ -56,6 +56,8 @@
 //!     Asserts directory nlink invariant + save idempotence on the
 //!     mutated state. Covers transient-state bugs the static
 //!     round-trip properties miss.
+//!   * `plain_lazy_load_snapshot_matches_eager` — `load_lazy` +
+//!     reading every file produces the identical snapshot to `load`.
 //!
 //! * **Encrypted block (cases = 8, Argon2id-bound)**
 //!   * `encrypted_generator_specs_survive_load`
@@ -69,6 +71,8 @@
 //!     `Err` is not always produced; the property asserts the
 //!     **observable** contract (no original bytes come back) rather
 //!     than the aspirational one (load fails outright).
+//!   * `encrypted_lazy_load_snapshot_matches_eager` — the lazy/eager
+//!     parity property over encrypted archives.
 //!
 //! All operations are issued directly against `FileTree` — the
 //! property test does **not** go through FUSE. That avoids needing
@@ -1264,17 +1268,19 @@ fn build_and_save(archive_path: &Path, input: &TestInput) -> io::Result<Vec<(Str
 fn snapshot(tree: &FileTree) -> BTreeMap<String, ObservedNode> {
     let mut out = BTreeMap::new();
     let root = tree.get(ROOT_INODE).expect("tree has a root");
-    out.insert(String::new(), observed(root));
+    out.insert(String::new(), observed(tree, root));
     for (_ino, node, path) in tree.collect_dfs() {
-        out.insert(path, observed(node));
+        out.insert(path, observed(tree, node));
     }
     out
 }
 
-fn observed(node: &crate::file_tree::FsNode) -> ObservedNode {
+fn observed(tree: &FileTree, node: &crate::file_tree::FsNode) -> ObservedNode {
     let kind = match &node.content {
-        FsContent::File(fc) => Observed::File {
-            content: fc.data().to_vec(),
+        FsContent::File(_) => Observed::File {
+            content: tree.read_file(node.attr.ino.0, 0, u32::MAX, |result| {
+                result.unwrap().to_vec()
+            }),
         },
         FsContent::Directory(_) => Observed::Directory,
         FsContent::Symlink(target) => Observed::Symlink {
@@ -1597,6 +1603,21 @@ proptest! {
         assert_generator_specs_survive(&input, &snap, &placed)?;
     }
 
+    /// SPEC: For plaintext archives, `load_lazy` followed by
+    /// reading every file yields the identical snapshot to the
+    /// eager `load` — same paths, contents, sizes, nlinks, owners, and
+    /// xattrs. This is the parity contract the read-only lazy mount
+    /// must hold over generated trees, hardlinks included. Solid archives
+    /// are covered by the archive_io fixture tests.
+    #[test]
+    fn plain_lazy_load_snapshot_matches_eager(input in arb_test_input_plain()) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive = dir.path().join("lazy-specs.pna");
+        let (_placed, snap_eager, _bytes) = build_save_load(&input, &archive);
+        let snap_lazy = snapshot(&archive_io::load_lazy(&archive, input.password.clone()).unwrap());
+        prop_assert_eq!(snap_eager, snap_lazy);
+    }
+
     /// SPEC: For plaintext archives, a second `save → load` after the
     /// first must reach the same snapshot. Failures here flag
     /// non-deterministic state changes in the save path that the
@@ -1757,6 +1778,18 @@ proptest! {
         let archive = dir.path().join("specs-enc.pna");
         let (placed, snap, _bytes) = build_save_load(&input, &archive);
         assert_generator_specs_survive(&input, &snap, &placed)?;
+    }
+
+    /// SPEC: The lazy/eager snapshot parity property, over encrypted
+    /// archives — reads must thread the password through
+    /// locator decoding for every generated file.
+    #[test]
+    fn encrypted_lazy_load_snapshot_matches_eager(input in arb_test_input_encrypted()) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let archive = dir.path().join("lazy-specs-enc.pna");
+        let (_placed, snap_eager, _bytes) = build_save_load(&input, &archive);
+        let snap_lazy = snapshot(&archive_io::load_lazy(&archive, input.password.clone()).unwrap());
+        prop_assert_eq!(snap_eager, snap_lazy);
     }
 
     /// SPEC: For encrypted archives, a second `save → load` is a

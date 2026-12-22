@@ -1,12 +1,14 @@
+use crate::entry_index::{EntryLocator, SolidCursor, decode_locator};
 use fuser::{Errno, FileAttr, FileType, INodeNo, Owner, TimeOrNow};
 #[cfg(unix)]
 use nix::unistd::{Gid, Group, Uid, User};
 use pna::Metadata;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 pub(crate) type Inode = u64;
@@ -70,10 +72,22 @@ pub(crate) enum FileData {
     },
     /// Newly created file; has never been written to the archive.
     New(Vec<u8>),
+    /// Read-only file backed by the mount's immutable archive image.
+    /// Reads may cache the body without changing this locator.
+    Lazy {
+        locator: EntryLocator,
+        cipher: Option<CipherConfig>,
+    },
 }
 
 impl FileData {
     /// Clean -> Dirty. No-op when already Dirty or New.
+    ///
+    /// Callers must materialize a Lazy entry first (see
+    /// [`FileTree::materialize`]); a Lazy entry has no decoded data to
+    /// promote, so it is left untouched here and the subsequent
+    /// [`Self::data_mut`] call fails loudly instead of silently
+    /// discarding the on-disk body.
     pub(crate) fn promote_to_dirty(&mut self) {
         if let FileData::Clean { data, cipher } = self {
             let data = std::mem::take(data);
@@ -98,7 +112,7 @@ impl FileData {
                 };
                 *self = FileData::Clean { data, cipher };
             }
-            FileData::Clean { .. } => {}
+            FileData::Clean { .. } | FileData::Lazy { .. } => {}
         }
     }
 
@@ -106,6 +120,9 @@ impl FileData {
         match self {
             FileData::Clean { data, .. } | FileData::Dirty { data, .. } | FileData::New(data) => {
                 data
+            }
+            FileData::Lazy { .. } => {
+                unreachable!("lazy file data must be materialized before mutation")
             }
         }
     }
@@ -115,12 +132,17 @@ impl FileData {
             FileData::Clean { data, .. } | FileData::Dirty { data, .. } | FileData::New(data) => {
                 data
             }
+            FileData::Lazy { .. } => {
+                unreachable!("lazy file data must be materialized before access")
+            }
         }
     }
 
     pub(crate) fn cipher(&self) -> Option<&CipherConfig> {
         match self {
-            FileData::Clean { cipher, .. } | FileData::Dirty { cipher, .. } => cipher.as_ref(),
+            FileData::Clean { cipher, .. }
+            | FileData::Dirty { cipher, .. }
+            | FileData::Lazy { cipher, .. } => cipher.as_ref(),
             FileData::New(_) => None,
         }
     }
@@ -312,6 +334,95 @@ pub(crate) struct FileTree {
     password: Option<String>,
     archive_path: PathBuf,
     dirty: bool,
+    lazy_archive: Option<LazyArchive>,
+}
+
+struct LazyArchive {
+    image: Arc<Vec<u8>>,
+    cache: Mutex<ReadCache>,
+}
+
+#[derive(Default)]
+struct ReadCache {
+    files: VecDeque<(Inode, Arc<Vec<u8>>)>,
+    solid: Option<(usize, Option<SolidCursor>)>,
+}
+
+impl ReadCache {
+    fn take(&mut self, ino: Inode) -> Option<Arc<Vec<u8>>> {
+        let index = self.files.iter().position(|(id, _)| *id == ino)?;
+        self.files.remove(index).map(|(_, body)| body)
+    }
+
+    fn decode(
+        &mut self,
+        image: &Arc<Vec<u8>>,
+        locator: &EntryLocator,
+        password: Option<&[u8]>,
+        size: usize,
+    ) -> io::Result<Vec<u8>> {
+        if let EntryLocator::SolidMember {
+            block_offset,
+            member_index,
+        } = *locator
+        {
+            if let Some((offset, cursor)) = &mut self.solid
+                && *offset == block_offset
+            {
+                if cursor.is_none() {
+                    *cursor = SolidCursor::new(
+                        Arc::clone(image),
+                        block_offset,
+                        password.map(<[u8]>::to_vec),
+                    )
+                    .ok();
+                }
+                if let Some(result) = cursor.as_mut().and_then(|c| c.read(member_index, size)) {
+                    return result;
+                }
+                *cursor = None;
+            } else {
+                self.solid = Some((block_offset, None));
+            }
+        } else {
+            self.solid = None;
+        }
+        decode_locator(image, locator, password, size)
+    }
+}
+
+impl LazyArchive {
+    fn read(
+        &self,
+        ino: Inode,
+        locator: &EntryLocator,
+        password: Option<&[u8]>,
+        size: u64,
+    ) -> io::Result<Arc<Vec<u8>>> {
+        // One active large file must survive between FUSE requests. Smaller
+        // files can share that space without growing with the archive.
+        const CACHE_BYTES: usize = 1024 * 1024;
+        const CACHE_FILES: usize = 32;
+        let size = usize::try_from(size).map_err(io::Error::other)?;
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| io::Error::other("read cache poisoned"))?;
+        let body = if let Some(body) = cache.take(ino) {
+            body
+        } else {
+            let space = CACHE_BYTES.saturating_sub(size);
+            let mut used = cache.files.iter().map(|(_, b)| b.capacity()).sum::<usize>();
+            while used > space || cache.files.len() >= CACHE_FILES {
+                if let Some((_, body)) = cache.files.pop_front() {
+                    used -= body.capacity();
+                }
+            }
+            Arc::new(cache.decode(&self.image, locator, password, size)?)
+        };
+        cache.files.push_back((ino, Arc::clone(&body)));
+        Ok(body)
+    }
 }
 
 // Static assertion: FileTree must be Send so it can live in RwLock<FileTree>.
@@ -330,7 +441,111 @@ impl FileTree {
             password,
             archive_path,
             dirty: false,
+            lazy_archive: None,
         }
+    }
+
+    /// Retains the archive image for on-demand decoding of lazy file
+    /// bodies. Called by `archive_io::load_lazy` before returning the
+    /// tree; see [`FileData::Lazy`].
+    pub(crate) fn set_archive_bytes(&mut self, image: Vec<u8>) {
+        self.lazy_archive = Some(LazyArchive {
+            image: Arc::new(image),
+            cache: Mutex::default(),
+        });
+    }
+
+    /// Whether any node in the tree still holds an undecoded body.
+    pub(crate) fn has_lazy_entries(&self) -> bool {
+        self.inodes
+            .values()
+            .any(|n| matches!(n.content, FsContent::File(FileData::Lazy { .. })))
+    }
+
+    /// Whether `ino` names a file whose body has not been decoded yet.
+    #[cfg(test)]
+    pub(crate) fn is_lazy(&self, ino: Inode) -> bool {
+        matches!(
+            self.inodes.get(&ino).map(|n| &n.content),
+            Some(FsContent::File(FileData::Lazy { .. }))
+        )
+    }
+
+    /// Materialize only for mutations; ordinary reads leave the locator intact.
+    fn materialize(&mut self, ino: Inode) -> io::Result<()> {
+        let node = self.inodes.get_mut(&ino).ok_or(io::ErrorKind::NotFound)?;
+        if let FsContent::File(FileData::Lazy { locator, cipher }) = &node.content {
+            let archive = self
+                .lazy_archive
+                .as_ref()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            let data = crate::entry_index::decode_locator(
+                &archive.image,
+                locator,
+                self.password.as_deref().map(str::as_bytes),
+                usize::try_from(node.attr.size).map_err(io::Error::other)?,
+            )?;
+            node.content = FsContent::File(FileData::Clean {
+                data,
+                cipher: *cipher,
+            });
+        }
+        Ok(())
+    }
+
+    /// A live FUSE reply pins its bytes even if another handle evicts them.
+    pub(crate) fn read_file<T>(
+        &self,
+        ino: Inode,
+        offset: u64,
+        size: u32,
+        reply: impl FnOnce(Result<&[u8], Errno>) -> T,
+    ) -> T {
+        let Some(node) = self.get(ino) else {
+            return reply(Err(Errno::ENOENT));
+        };
+        let offset = offset as usize;
+        let cached;
+        let data = match &node.content {
+            FsContent::File(FileData::Lazy { locator, .. }) => {
+                if size == 0 || offset as u64 >= node.attr.size {
+                    return reply(Ok(&[]));
+                }
+                let Some(archive) = &self.lazy_archive else {
+                    return reply(Err(Errno::EIO));
+                };
+                cached = match archive.read(
+                    ino,
+                    locator,
+                    self.password.as_deref().map(str::as_bytes),
+                    node.attr.size,
+                ) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        log::warn!("read: inode {ino}: {error}");
+                        return reply(Err(Errno::EIO));
+                    }
+                };
+                cached.as_slice()
+            }
+            FsContent::File(fd) => fd.data(),
+            FsContent::Directory(_) => return reply(Err(Errno::EISDIR)),
+            FsContent::Symlink(_) => return reply(Err(Errno::EINVAL)),
+            FsContent::Special(_) => return reply(Err(Errno::ENXIO)),
+        };
+        let offset = offset.min(data.len());
+        reply(Ok(
+            &data[offset..offset.saturating_add(size as usize).min(data.len())]
+        ))
+    }
+
+    /// [`Self::materialize`] with errors mapped to the `Errno` the
+    /// calling tree operation would have produced itself.
+    fn materialize_errno(&mut self, ino: Inode) -> Result<(), Errno> {
+        self.materialize(ino).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => Errno::ENOENT,
+            _ => Errno::EIO,
+        })
     }
 
     pub(crate) fn archive_path(&self) -> &Path {
@@ -518,6 +733,12 @@ impl FileTree {
             return false;
         };
         let prev = node.open_count.fetch_sub(1, Ordering::AcqRel);
+        if prev == 1
+            && let Some(archive) = &self.lazy_archive
+            && let Ok(mut cache) = archive.cache.lock()
+        {
+            cache.take(ino);
+        }
         prev == 1 && node.attr.nlink == 0
     }
 
@@ -565,6 +786,7 @@ impl FileTree {
             return Ok(0);
         }
         let offset = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
+        self.materialize_errno(ino)?;
 
         let node = self.inodes.get_mut(&ino).ok_or(Errno::ENOENT)?;
         let file_data = match &mut node.content {
@@ -624,6 +846,7 @@ impl FileTree {
         if punch && !keep_size {
             return Err(Errno::EINVAL);
         }
+        self.materialize_errno(ino)?;
 
         let node = self.inodes.get_mut(&ino).ok_or(Errno::ENOENT)?;
         let file_data = match &mut node.content {
@@ -694,6 +917,7 @@ impl FileTree {
         if len == 0 {
             return Ok(0);
         }
+        self.materialize_errno(src_ino)?;
 
         let chunk: Vec<u8> = {
             let src_node = self.inodes.get(&src_ino).ok_or(Errno::ENOENT)?;
@@ -726,10 +950,13 @@ impl FileTree {
     }
 
     pub(crate) fn set_size(&mut self, ino: Inode, size: u64) -> Result<(), Errno> {
-        let node = self.inodes.get_mut(&ino).ok_or(Errno::ENOENT)?;
-        if size == node.attr.size {
-            return Ok(());
+        match self.inodes.get(&ino) {
+            Some(node) if size == node.attr.size => return Ok(()),
+            Some(_) => {}
+            None => return Err(Errno::ENOENT),
         }
+        self.materialize_errno(ino)?;
+        let node = self.inodes.get_mut(&ino).ok_or(Errno::ENOENT)?;
         let file_data = match &mut node.content {
             FsContent::Directory(_) => return Err(Errno::EISDIR),
             FsContent::Symlink(_) | FsContent::Special(_) => return Err(Errno::EINVAL),
