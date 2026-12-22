@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog], and this project follows [Semantic Ve
 <!-- next-header -->
 ## [Unreleased] - ReleaseDate
 
+### Added
+
+- Read-only mounts now cache recently read files instead of retaining all decoded file bodies.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added

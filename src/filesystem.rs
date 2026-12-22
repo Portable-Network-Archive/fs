@@ -35,7 +35,11 @@ impl PnaFS {
         password: Option<String>,
         write_strategy: Option<WriteStrategy>,
     ) -> io::Result<Self> {
-        let tree = archive_io::load(&archive, password)?;
+        let tree = if write_strategy.is_none() {
+            archive_io::load_lazy(&archive, password)?
+        } else {
+            archive_io::load(&archive, password)?
+        };
         Ok(Self {
             tree: RwLock::new(tree),
             write_strategy,
@@ -243,38 +247,13 @@ impl Filesystem for PnaFS {
         reply: ReplyData,
     ) {
         info!("[Implemented] read(ino: {ino:#x?}, offset: {offset}, size: {size})");
-        let tree = match self.read_tree() {
-            Ok(tree) => tree,
-            Err(e) => return reply.error(e),
-        };
-        let node = match tree.get(ino.0) {
-            Some(n) => n,
-            None => {
-                reply.error(Errno::ENOENT);
-                return;
-            }
-        };
-        let data = match &node.content {
-            FsContent::File(fd) => fd.data(),
-            FsContent::Directory(_) => {
-                reply.error(Errno::EISDIR);
-                return;
-            }
-            FsContent::Symlink(_) => {
-                reply.error(Errno::EINVAL);
-                return;
-            }
-            FsContent::Special(_) => {
-                // The kernel handles fifo/socket/device read paths itself
-                // when getattr reports the right file_type, so we should
-                // never get here. Return ENXIO defensively.
-                reply.error(Errno::ENXIO);
-                return;
-            }
-        };
-        let offset = offset as usize;
-        let size = size as usize;
-        reply.data(&data[data.len().min(offset)..data.len().min(offset.saturating_add(size))]);
+        match self.read_tree() {
+            Ok(tree) => tree.read_file(ino.0, offset, size, |result| match result {
+                Ok(data) => reply.data(data),
+                Err(errno) => reply.error(errno),
+            }),
+            Err(errno) => reply.error(errno),
+        }
     }
 
     fn write(
@@ -1237,6 +1216,33 @@ mod tests {
         assert_eq!(
             before, after,
             "poisoned destroy must not rewrite the archive"
+        );
+    }
+
+    #[test]
+    fn read_only_mount_loads_lazily_write_mount_loads_eagerly() {
+        let dir = TempDir::new().unwrap();
+        let path = create_plain_archive(&dir, "sel.pna", &[("f.txt", b"content")]);
+
+        let ro = PnaFS::new(path.clone(), None, None).unwrap();
+        let ro_tree = ro.tree.read().unwrap();
+        let f = ro_tree
+            .lookup_child(ROOT_INODE, std::ffi::OsStr::new("f.txt"))
+            .unwrap();
+        assert!(
+            ro_tree.is_lazy(f.attr.ino.0),
+            "read-only mount must defer file bodies"
+        );
+        drop(ro_tree);
+
+        let rw = PnaFS::new(path, None, Some(WriteStrategy::Lazy)).unwrap();
+        let rw_tree = rw.tree.read().unwrap();
+        let f = rw_tree
+            .lookup_child(ROOT_INODE, std::ffi::OsStr::new("f.txt"))
+            .unwrap();
+        assert!(
+            !rw_tree.is_lazy(f.attr.ino.0),
+            "write mount must load file bodies eagerly"
         );
     }
 }
