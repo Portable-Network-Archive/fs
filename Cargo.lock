@@ -496,9 +496,9 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
 name = "fuser"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ad8322356f6237f67b2c56dad9f02d6ff98e6e7593d851e43c1425091bb4800"
+checksum = "014c8e4abcf3070207cb954395453e6088a552e4ab1c4c5c08a0be74b9d9e8c1"
 dependencies = [
  "bitflags",
  "libc",
@@ -508,7 +508,6 @@ dependencies = [
  "num_enum",
  "page_size",
  "parking_lot",
- "pkg-config",
  "ref-cast",
  "smallvec",
  "zerocopy",
