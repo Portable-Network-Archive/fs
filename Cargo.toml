@@ -32,7 +32,7 @@ fuser = "0.21.0"
 libc = "0.2.186"
 log = "0.4.32"
 pna = "0.40.0"
-rpassword = "7.5.4"
+rpassword = "8.0.0"
 simple_logger = { version = "5.2.0" , optional = true }
 
 [target.'cfg(unix)'.dependencies]
